@@ -693,7 +693,7 @@ public class ClaudeStage extends Stage {
         boolean matches(String text) {
             var words = keywords.isEmpty()
                     ? List.of(name.substring("qupath-".length()).split("-")) : keywords;
-            return words.stream().map(w -> w.trim().toLowerCase()).anyMatch(w -> w.length() >= 3 && text.contains(w));
+            return words.stream().map(w -> w.trim().toLowerCase()).anyMatch(w -> w.length() >= 3 && startsAWord(text, w));
         }
     }
 
@@ -1016,10 +1016,20 @@ public class ClaudeStage extends Stage {
 
     /** Extra words (Italian/English stems) for the organ folders the bundled skill ships with. */
     private static final java.util.Map<String, List<String>> ORGAN_WORDS = java.util.Map.of(
-            "skin", List.of("skin", "cute", "derm", "melan", "nev", "keratos", "epiderm"),
-            "breast", List.of("breast", "mammar", "mammell", "seno", "ductal", "lobular"),
-            "colon", List.of("colon", "colo", "rect", "intestin", "bowel", "adenom", "polyp"),
+            "skin", List.of("skin", "cutane", "cutis", "derm", "epiderm", "melan", "nevus", "nevi", "naev", "keratos",
+                    "basal cell", "squamous cell"),
+            "breast", List.of("breast", "mammar", "mammell", "seno", "ductal", "lobular", "dcis"),
+            "colon", List.of("colon", "colorect", "colorett", "rectum", "rettal", "intestin", "bowel", "adenoma", "polyp"),
             "prostate", List.of("prostat", "gleason", "acinar"));
+
+    /**
+     * True if {@code word} occurs in {@code text} at the start of a word, so "nevus" matches "nevus" and "nevi_01" but
+     * stems can't match inside other words ("acute" no longer matches "cute", "correct" no longer matches "rect").
+     */
+    static boolean startsAWord(String text, String word) {
+        return Pattern.compile("(?<![\\p{L}\\p{N}])" + Pattern.quote(word.toLowerCase()),
+                Pattern.UNICODE_CHARACTER_CLASS).matcher(text.toLowerCase()).find();
+    }
 
     /**
      * The skill text a local model needs, since it can't read files: the pathology skill (with the card index for the
@@ -1034,7 +1044,7 @@ public class ClaudeStage extends Stage {
             sb.append("## ").append(PATHOLOGY_SKILL).append("/SKILL.md\n").append(readSkillFile(skill.resolve("SKILL.md")));
             var organs = new ArrayList<String>();
             organWords(skill.resolve("references")).forEach((organ, words) -> {
-                if (words.stream().anyMatch(hints::contains))
+                if (words.stream().anyMatch(w -> startsAWord(hints, w)))
                     organs.add(organ);
             });
             if (organs.isEmpty() || organs.size() > 2) {

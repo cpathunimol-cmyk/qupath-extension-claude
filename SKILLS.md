@@ -59,8 +59,9 @@ Marker -> method -> score -> caveats.
 - **description**: one sentence saying *when* to use the skill. Claude Code reads the skill only when this line fits
   the request, so make it specific.
 - **keywords**: words that switch the skill on for local models (see below). Use stems and both languages you
-  write in (`polmon, pulmonary`). Matching is case-insensitive substring matching on the request, the image name and
-  the project name.
+  write in (`polmon, pulmonary`). A keyword matches at the start of a word (case-insensitive) in the request, the
+  image name or the project name: `nevus` matches "nevus" and "nevus_01.svs", `polmon` matches "polmonare", but a
+  keyword never matches inside another word. Avoid stems that begin common words (`colore` is Italian for colour).
 - Write instructions as numbered steps and a fixed reply format: models follow structure better than prose.
 - Say what the model must *not* do (e.g. "never give a definitive diagnosis", "use only class names from CONTEXT").
 
