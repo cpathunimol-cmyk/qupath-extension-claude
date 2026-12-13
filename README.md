@@ -1,6 +1,6 @@
-# QuPath Claude Code extension
+# QuPath LLM Assistant
 
-Adds **Extensions > Claude > Claude Code…** to QuPath 0.7+. Prompts are sent, together with optional
+Adds **Extensions > LLM Assistant > QuPath LLM Assistant…** to QuPath 0.7+. Prompts are sent, together with optional
 image/selection context, to one of three backends chosen in the window's **Backend** list:
 
 | Backend | What runs | Needs |
@@ -28,6 +28,8 @@ Generated Groovy code can be opened in the script editor for review.
 ## Install via catalog
 In QuPath: Extensions > Manage extensions > Manage extension catalogs, add
 `https://github.com/cpathunimol-cmyk/qupath-catalog`.
+In the catalog it is still listed as "QuPath Claude Code extension" (its original name), so existing installs keep
+updating; this repository keeps its name for the same reason.
 
 ## Skills (pathology review and QuPath scripting)
 The window's **Skills folder** button points the extension at a folder containing `qupath-pathology/` and

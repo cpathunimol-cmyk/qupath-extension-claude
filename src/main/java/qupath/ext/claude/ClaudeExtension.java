@@ -10,23 +10,23 @@ public class ClaudeExtension implements QuPathExtension {
 
     @Override
     public void installExtension(QuPathGUI qupath) {
-        var item = new MenuItem("Claude Code...");
+        var item = new MenuItem("QuPath LLM Assistant...");
         item.setOnAction(e -> {
             if (stage == null)
                 stage = new ClaudeStage(qupath);
             stage.show();
             stage.toFront();
         });
-        qupath.getMenu("Extensions>Claude", true).getItems().add(item);
+        qupath.getMenu("Extensions>LLM Assistant", true).getItems().add(item);
     }
 
     @Override
     public String getName() {
-        return "Claude Code";
+        return "QuPath LLM Assistant";
     }
 
     @Override
     public String getDescription() {
-        return "Ask Claude Code, or a local model via Ollama or colibri, about the current image/project and generate Groovy scripts.";
+        return "Ask an LLM (Claude Code, or a local model via Ollama or colibri) about the current image/project and generate Groovy scripts.";
     }
 }

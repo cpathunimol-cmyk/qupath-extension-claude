@@ -119,7 +119,7 @@ public class ClaudeStage extends Stage {
 
     public ClaudeStage(QuPathGUI qupath) {
         this.qupath = qupath;
-        setTitle("Claude Code & local models");
+        setTitle("QuPath LLM Assistant");
         initOwner(qupath.getStage());
 
         output.setEditable(false);
@@ -433,10 +433,10 @@ public class ClaudeStage extends Stage {
             var dir = java.nio.file.Path.of(EXPORT_DIR_PREF.get());
             java.nio.file.Files.createDirectories(dir);
             String stamp = java.time.LocalDateTime.now().format(FILE_STAMP);
-            var file = dir.resolve("claude-" + stamp + ".md");
+            var file = dir.resolve("llm-assistant-" + stamp + ".md");
 
             var sb = new StringBuilder();
-            sb.append("# AI assistant note\n\n");
+            sb.append("# QuPath LLM Assistant note\n\n");
             sb.append("- Date: ").append(java.time.LocalDateTime.now()).append("\n");
             sb.append("- Backend: ").append(backendChoice.getValue()).append("\n");
             sb.append("- Model: ").append(modelChoice.getValue()).append("\n");
@@ -1087,7 +1087,7 @@ public class ClaudeStage extends Stage {
             return;
         ScriptEditor editor = qupath.getScriptEditor();
         if (editor != null)
-            editor.showScript("Claude script", lastScript);
+            editor.showScript("LLM Assistant script", lastScript);
     }
 
     private void append(String s) {
