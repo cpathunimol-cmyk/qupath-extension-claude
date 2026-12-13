@@ -2,6 +2,7 @@ package qupath.ext.claude;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,6 +48,29 @@ public class ClaudeStage extends Stage {
             new javafx.scene.control.ComboBox<>(javafx.collections.FXCollections.observableArrayList(
                     MODEL_DEFAULT, "sonnet", "opus", "fable", "haiku"));
     private final javafx.scene.control.Label modelLabel = new javafx.scene.control.Label();
+
+    /** Where prompts go: the claude CLI, or a model served locally by Ollama or colibri. */
+    private enum Backend {
+        CLAUDE("Claude Code"), OLLAMA("Ollama (local)"), COLIBRI("colibri (local)");
+        private final String label;
+        Backend(String label) {
+            this.label = label;
+        }
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+    private final javafx.scene.control.ComboBox<Backend> backendChoice =
+            new javafx.scene.control.ComboBox<>(javafx.collections.FXCollections.observableArrayList(Backend.values()));
+    private final TextField serverUrl = new TextField();
+    private final Button refreshModels = new Button("\u21bb");
+    private final javafx.scene.control.MenuButton colibriMenu = new javafx.scene.control.MenuButton("colibri");
+    private final CheckBox think = new CheckBox("Think");
+    /** Local models by the label shown in the model list. */
+    private final java.util.Map<String, LocalLlm.ModelInfo> localModels = new java.util.concurrent.ConcurrentHashMap<>();
+    /** True while the model list is being refilled, so the refill isn't saved as the user's choice. */
+    private boolean switchingModels;
     private volatile String lastScript;
     private volatile String lastPrompt;
     private volatile String lastResponse;
@@ -67,18 +91,40 @@ public class ClaudeStage extends Stage {
             PathPrefs.createPersistentPreference("ext.claude.skillsDir", "");
     private static final String PATHOLOGY_SKILL = "qupath-pathology";
     private static final String SCRIPTING_SKILL = "qupath-scripting";
+    private static final javafx.beans.property.StringProperty BACKEND_PREF =
+            PathPrefs.createPersistentPreference("ext.claude.backend", Backend.CLAUDE.name());
+    private static final javafx.beans.property.StringProperty OLLAMA_URL_PREF =
+            PathPrefs.createPersistentPreference("ext.claude.ollamaUrl", "http://127.0.0.1:11434");
+    private static final javafx.beans.property.StringProperty COLIBRI_URL_PREF =
+            PathPrefs.createPersistentPreference("ext.claude.colibriUrl", "http://127.0.0.1:8000");
+    private static final javafx.beans.property.StringProperty OLLAMA_MODEL_PREF =
+            PathPrefs.createPersistentPreference("ext.claude.ollamaModel", "");
+    private static final javafx.beans.property.StringProperty COLIBRI_MODEL_PREF =
+            PathPrefs.createPersistentPreference("ext.claude.colibriModel", "");
+    /** The colibri checkout (empty = look for ~/colibri). */
+    private static final javafx.beans.property.StringProperty COLIBRI_DIR_PREF =
+            PathPrefs.createPersistentPreference("ext.claude.colibriDir", "");
+    /** A model imported from Ollama for colibri to serve (empty = the model colibri's own setup configured). */
+    private static final javafx.beans.property.StringProperty COLIBRI_MODEL_DIR_PREF =
+            PathPrefs.createPersistentPreference("ext.claude.colibriModelDir", "");
+    private static final javafx.beans.property.BooleanProperty THINK_PREF =
+            PathPrefs.createPersistentPreference("ext.claude.localThink", false);
+    private static final Pattern CODE_REQUEST = Pattern.compile(
+            "\\b(script\\w*|groovy|code|codice|macro|automat\\w*|batch|api|function|funzion\\w*|scrivi|write|count|conta"
+            + "|export\\w*|esport\\w*|measure\\w*|misur\\w*|classif\\w*|detect\\w*|rilev\\w*|annotation\\w*"
+            + "|annotazion\\w*|hierarchy|pathobject|roi)\\b", Pattern.CASE_INSENSITIVE);
     private static final javafx.beans.property.StringProperty EXPORT_DIR_PREF =
             PathPrefs.createPersistentPreference("ext.claude.exportDir",
                     java.nio.file.Path.of(System.getProperty("user.home"), "QuPath", "claude-notes").toString());
 
     public ClaudeStage(QuPathGUI qupath) {
         this.qupath = qupath;
-        setTitle("Claude Code");
+        setTitle("Claude Code & local models");
         initOwner(qupath.getStage());
 
         output.setEditable(false);
         output.setWrapText(true);
-        input.setPromptText("Ask Claude, e.g. 'write a script to count tumour cells per annotation'");
+        input.setPromptText("Ask, e.g. 'write a script to count tumour cells per annotation'");
         HBox.setHgrow(input, Priority.ALWAYS);
         input.setOnAction(e -> send());
         send.setOnAction(e -> send());
@@ -110,14 +156,48 @@ public class ClaudeStage extends Stage {
         modelLabel.getStyleClass().add("label");
         updateModelLabel();
         modelChoice.valueProperty().addListener((obs, oldV, newV) -> {
-            MODEL_PREF.set(newV == null ? MODEL_DEFAULT : newV);
+            if (switchingModels)
+                return;
+            var backend = backendChoice.getValue();
+            if (backend == Backend.CLAUDE)
+                MODEL_PREF.set(newV == null ? MODEL_DEFAULT : newV);
+            else
+                modelPref(backend).set(newV == null ? "" : modelId(newV));
             updateModelLabel();
         });
 
+        serverUrl.setPromptText("server address");
+        serverUrl.setOnAction(e -> saveServerUrlAndRefresh());
+        serverUrl.focusedProperty().addListener((obs, was, now) -> {
+            if (!now)
+                saveServerUrlAndRefresh();
+        });
+        refreshModels.setTooltip(new javafx.scene.control.Tooltip("Reload the models the local server offers"));
+        refreshModels.setOnAction(e -> refreshLocalModels());
+        buildColibriMenu();
+        think.selectedProperty().bindBidirectional(THINK_PREF);
+        think.setTooltip(new javafx.scene.control.Tooltip("Let reasoning models think before answering:"
+                + " sometimes better, much slower (minutes on a CPU). Ignored by models that don't think."));
+        Backend saved;
+        try {
+            saved = Backend.valueOf(BACKEND_PREF.get());
+        } catch (Exception ex) {
+            saved = Backend.CLAUDE;
+        }
+        backendChoice.setValue(saved);
+        backendChoice.valueProperty().addListener((obs, oldV, newV) -> onBackendChanged(newV));
+        onBackendChanged(saved);
+
         var top = new VBox(4,
-                new HBox(8, includeContext, claudePath),
-                new HBox(8, new javafx.scene.control.Label("Model:"), modelChoice, modelLabel));
+                new HBox(8, new javafx.scene.control.Label("Backend:"), backendChoice,
+                        new javafx.scene.control.Label("Model:"), modelChoice, refreshModels, think, colibriMenu),
+                new HBox(8, includeContext, claudePath, serverUrl),
+                modelLabel);
         HBox.setHgrow(claudePath, Priority.ALWAYS);
+        HBox.setHgrow(serverUrl, Priority.ALWAYS);
+        for (var row : top.getChildren())
+            if (row instanceof HBox box)
+                box.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
         var bottom = new VBox(6, new HBox(6, attach, skillsFolder, exportMd), new HBox(6, input, send), openScript,
                 new javafx.scene.control.Label("Research use only - not a validated diagnostic tool."));
         var root = new BorderPane(output);
@@ -148,6 +228,12 @@ public class ClaudeStage extends Stage {
         final String skills = skillsBlock(skillsDir, job != null);
         if (job != null && !hasSkill(skillsDir, PATHOLOGY_SKILL))
             output.appendText("[pathology skill not found - use 'Skills folder' to choose where it lives]\n");
+
+        final Backend backend = backendChoice.getValue();
+        if (backend != Backend.CLAUDE) {
+            sendLocal(backend, full, job, skillsDir, prompt);
+            return;
+        }
 
         Thread t = new Thread(() -> {
             try {
@@ -295,8 +381,17 @@ public class ClaudeStage extends Stage {
         int code = p.waitFor();
         if (code != 0)
             append("\n[claude exited with code " + code + "]\n");
+        String r = response.toString();
+        if (r.contains("Failed to authenticate") || r.contains("Not logged in") || r.contains("Invalid API key")
+                || r.contains("/login"))
+            append("[claude isn't logged in: run 'claude auth login' in a terminal, then restart QuPath - or switch Backend to a local model]\n");
 
-        lastResponse = response.toString();
+        finishResponse(response.toString());
+    }
+
+    /** Remember the reply for export, and its last Groovy block for the script editor. */
+    private void finishResponse(String response) {
+        lastResponse = response;
         Platform.runLater(() -> exportMd.setDisable(false));
 
         Matcher m = GROOVY_BLOCK.matcher(response);
@@ -311,8 +406,20 @@ public class ClaudeStage extends Stage {
 
     private void updateModelLabel() {
         String v = modelChoice.getValue();
-        modelLabel.setText(v == null || v.isBlank() || v.equals(MODEL_DEFAULT)
-                ? "using the claude CLI's own default model" : "will run as: " + v);
+        var backend = backendChoice.getValue();
+        if (backend == null || backend == Backend.CLAUDE) {
+            modelLabel.setText(v == null || v.isBlank() || v.equals(MODEL_DEFAULT)
+                    ? "using the claude CLI's own default model" : "will run as: " + v);
+            return;
+        }
+        if (v == null || v.isBlank()) {
+            modelLabel.setText("no model selected - click \u21bb to load the models " + backend.label + " offers");
+            return;
+        }
+        var info = localModels.get(v);
+        String images = info == null || info.vision() == null ? ""
+                : info.vision() ? " - reads images" : " - text only, can't read attached images";
+        modelLabel.setText("runs locally: " + modelId(v) + " via " + serverUrl.getText() + images);
     }
 
     /** Write the most recent response to a timestamped .md file in the export folder. */
@@ -329,8 +436,9 @@ public class ClaudeStage extends Stage {
             var file = dir.resolve("claude-" + stamp + ".md");
 
             var sb = new StringBuilder();
-            sb.append("# Claude Code note\n\n");
+            sb.append("# AI assistant note\n\n");
             sb.append("- Date: ").append(java.time.LocalDateTime.now()).append("\n");
+            sb.append("- Backend: ").append(backendChoice.getValue()).append("\n");
             sb.append("- Model: ").append(modelChoice.getValue()).append("\n");
             var imageData = qupath.getImageData();
             if (imageData != null)
@@ -524,6 +632,454 @@ public class ClaudeStage extends Stage {
         f.toFile().deleteOnExit();
         java.nio.file.Files.write(f, readResource("system-prompt.md"));
         return f;
+    }
+
+    // ---------------------------------------------------------------- local models (Ollama, colibri)
+
+    private static javafx.beans.property.StringProperty urlPref(Backend b) {
+        return b == Backend.COLIBRI ? COLIBRI_URL_PREF : OLLAMA_URL_PREF;
+    }
+
+    private static javafx.beans.property.StringProperty modelPref(Backend b) {
+        return b == Backend.COLIBRI ? COLIBRI_MODEL_PREF : OLLAMA_MODEL_PREF;
+    }
+
+    /** The model id behind a label in the model list ("name  (vision)" -> "name"). */
+    private static String modelId(String label) {
+        if (label == null)
+            return "";
+        int i = label.indexOf("  (");
+        return (i > 0 ? label.substring(0, i) : label).trim();
+    }
+
+    private void onBackendChanged(Backend b) {
+        if (b == null)
+            b = Backend.CLAUDE;
+        BACKEND_PREF.set(b.name());
+        boolean local = b != Backend.CLAUDE;
+        setVisibleManaged(claudePath, !local);
+        setVisibleManaged(serverUrl, local);
+        setVisibleManaged(refreshModels, local);
+        setVisibleManaged(think, local);
+        setVisibleManaged(colibriMenu, b == Backend.COLIBRI);
+        switchingModels = true;
+        try {
+            if (local) {
+                serverUrl.setText(urlPref(b).get());
+                localModels.clear();
+                String saved = modelPref(b).get();
+                modelChoice.getItems().setAll(saved == null || saved.isBlank() ? List.of() : List.of(saved));
+                modelChoice.setValue(saved == null || saved.isBlank() ? null : saved);
+            } else {
+                modelChoice.getItems().setAll(MODEL_DEFAULT, "sonnet", "opus", "fable", "haiku");
+                String saved = MODEL_PREF.get();
+                modelChoice.setValue(saved == null || saved.isBlank() ? MODEL_DEFAULT : saved);
+            }
+        } finally {
+            switchingModels = false;
+        }
+        input.setPromptText(local
+                ? "Ask the local model, e.g. 'describe the attached region' or 'write a script to count cells per class'"
+                : "Ask Claude, e.g. 'write a script to count tumour cells per annotation'");
+        updateModelLabel();
+        if (local)
+            refreshLocalModels();
+    }
+
+    private static void setVisibleManaged(javafx.scene.Node n, boolean on) {
+        n.setVisible(on);
+        n.setManaged(on);
+    }
+
+    private void saveServerUrlAndRefresh() {
+        var b = backendChoice.getValue();
+        if (b == null || b == Backend.CLAUDE)
+            return;
+        String url = LocalLlm.trimUrl(serverUrl.getText());
+        if (url.isBlank() || url.equals(LocalLlm.trimUrl(urlPref(b).get())))
+            return;
+        urlPref(b).set(url);
+        serverUrl.setText(url);
+        refreshLocalModels();
+    }
+
+    /** Ask the local server which models it has and fill the model list (in the background). */
+    private void refreshLocalModels() {
+        final Backend b = backendChoice.getValue();
+        if (b == null || b == Backend.CLAUDE)
+            return;
+        final String url = urlPref(b).get();
+        Thread t = new Thread(() -> {
+            try {
+                var models = b == Backend.OLLAMA ? LocalLlm.listOllama(url) : LocalLlm.listOpenAi(url);
+                Platform.runLater(() -> {
+                    if (backendChoice.getValue() != b)
+                        return;
+                    switchingModels = true;
+                    try {
+                        localModels.clear();
+                        var labels = new ArrayList<String>();
+                        for (var m : models) {
+                            localModels.put(m.label(), m);
+                            labels.add(m.label());
+                        }
+                        modelChoice.getItems().setAll(labels);
+                        String saved = modelPref(b).get();
+                        String pick = labels.stream().filter(l -> modelId(l).equals(saved)).findFirst()
+                                .orElse(saved != null && !saved.isBlank() ? saved : labels.isEmpty() ? null : labels.get(0));
+                        modelChoice.setValue(pick);
+                        if (pick != null)
+                            modelPref(b).set(modelId(pick));
+                    } finally {
+                        switchingModels = false;
+                    }
+                    updateModelLabel();
+                    if (models.isEmpty())
+                        output.appendText("[" + b + ": the server at " + url + " has no chat models"
+                                + (b == Backend.OLLAMA ? " - pull one, e.g. 'ollama pull gemma3' (reads images)" : "") + "]\n");
+                });
+            } catch (Exception ex) {
+                append("[" + b + " not reachable at " + url + " - " + notRunningHint(b) + "]\n");
+            }
+        }, "local-models");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static String notRunningHint(Backend b) {
+        return b == Backend.OLLAMA
+                ? "start the Ollama app (or run 'ollama serve'), or fix the address"
+                : "use colibri > Start server, or run 'c/coli start' in the colibri folder";
+    }
+
+    /** Send the request to Ollama or colibri. Local models can't open files, so skills are pasted into the prompt. */
+    private void sendLocal(Backend b, String full, ImageJob job, java.nio.file.Path skillsDir, String userPrompt) {
+        final String url = urlPref(b).get();
+        final String model = modelId(modelChoice.getValue());
+        final var info = localModels.get(modelChoice.getValue() == null ? "" : modelChoice.getValue());
+        if (model.isBlank() && b == Backend.OLLAMA) {
+            output.appendText("[choose a model first - click ↻ to load the models Ollama offers]\n");
+            send.setDisable(false);
+            return;
+        }
+        final boolean wantsCode = CODE_REQUEST.matcher(userPrompt).find();
+        final String imageName = qupath.getImageData() == null ? "" : qupath.getImageData().getServer().getMetadata().getName();
+        final String projectName = qupath.getProject() == null ? "" : qupath.getProject().getName();
+
+        Thread t = new Thread(() -> {
+            try {
+                if (b == Backend.COLIBRI && !LocalLlm.isUp(url, false))
+                    startColibriAndWait();
+                String chosenModel = model;
+                if (chosenModel.isBlank()) {
+                    var served = LocalLlm.listOpenAi(url);
+                    chosenModel = served.isEmpty() ? "colibri" : served.get(0).id();
+                }
+
+                byte[] png = null;
+                String text = full;
+                if (job != null) {
+                    if (info != null && Boolean.FALSE.equals(info.vision())) {
+                        append("[" + chosenModel + " can't read images - sending the text only. Pick a model marked (vision).]\n");
+                    } else {
+                        png = java.nio.file.Files.readAllBytes(writeImage(job));
+                        text += "\n\nATTACHED IMAGE: " + job.label() + ", downsample " + String.format("%.2f", job.downsample())
+                                + ". The image is attached to this message.";
+                        append("[attached " + job.label() + "]\n");
+                    }
+                }
+                String skillText = localSkillText(skillsDir, png != null, wantsCode,
+                        (userPrompt + " " + imageName + " " + projectName).toLowerCase(),
+                        b == Backend.COLIBRI ? userPrompt : null);
+                if (!skillText.isEmpty())
+                    text += "\n\nSKILL TEXT (included for you; you cannot open files, so don't claim to read any path)\n" + skillText;
+                String system = new String(readResource("system-prompt.md"), StandardCharsets.UTF_8)
+                        + "\n\n# Running locally\nYou are a local model without tools or file access. Skills are pasted under"
+                        + " SKILL TEXT in the request instead of a SKILLS block; follow them. If no SKILL TEXT is present"
+                        + " for an image review, say the pathology skill wasn't found. Be concise.";
+
+                append("[" + b + " · " + chosenModel + "]\n");
+                long t0 = System.nanoTime();
+                boolean thinking = think.isSelected();
+                String response = b == Backend.OLLAMA
+                        ? LocalLlm.chatOllama(url, chosenModel, system, text, png,
+                                info != null && Boolean.TRUE.equals(info.thinking()) ? thinking : null, this::append, this::append)
+                        : LocalLlm.chatOpenAi(url, chosenModel, system, text, png, thinking, this::append, this::append);
+                append(String.format("%n[done in %.1f s]%n", (System.nanoTime() - t0) / 1e9));
+                finishResponse(response);
+            } catch (Exception ex) {
+                append("\n[error] " + ex.getMessage() + "\n");
+                if (ex.getMessage() != null && ex.getMessage().contains("can't reach"))
+                    append("[" + notRunningHint(b) + "]\n");
+            } finally {
+                Platform.runLater(() -> send.setDisable(false));
+            }
+        }, "local-llm");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static String readSkillFile(java.nio.file.Path f) {
+        try {
+            return java.nio.file.Files.isRegularFile(f) ? java.nio.file.Files.readString(f) : "";
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    /** Organ folders of the pathology skill, and words that point to each. */
+    private static final java.util.Map<String, List<String>> ORGAN_WORDS = java.util.Map.of(
+            "skin", List.of("skin", "cute", "derm", "melan", "nev", "keratos", "epiderm"),
+            "breast", List.of("breast", "mammar", "mammell", "seno", "ductal", "lobular"),
+            "colon", List.of("colon", "colo", "rect", "intestin", "bowel", "adenom", "polyp"),
+            "prostate", List.of("prostat", "gleason", "acinar"));
+
+    /**
+     * The skill text a local model needs, since it can't read files: the pathology skill (with the card index for the
+     * organ the request or image name points to) for image reviews, and the scripting skill plus the QP/QPEx method
+     * signatures for code requests. With {@code leanFor} set (colibri, where a CPU reads the prompt at a few tokens a
+     * second) only the common methods and those whose names match words of that request are listed.
+     */
+    private static String localSkillText(java.nio.file.Path root, boolean image, boolean code, String hints, String leanFor) {
+        var sb = new StringBuilder();
+        if (image && hasSkill(root, PATHOLOGY_SKILL)) {
+            var skill = root.resolve(PATHOLOGY_SKILL);
+            sb.append("## ").append(PATHOLOGY_SKILL).append("/SKILL.md\n").append(readSkillFile(skill.resolve("SKILL.md")));
+            var organs = new ArrayList<String>();
+            ORGAN_WORDS.forEach((organ, words) -> {
+                if (words.stream().anyMatch(hints::contains))
+                    organs.add(organ);
+            });
+            if (organs.isEmpty() || organs.size() > 2) {
+                sb.append("\n\n## references/INDEX.md\n").append(readSkillFile(skill.resolve("references").resolve("INDEX.md")));
+            } else {
+                for (var organ : organs)
+                    sb.append("\n\n## references/").append(organ).append("/INDEX.md\n")
+                      .append(readSkillFile(skill.resolve("references").resolve(organ).resolve("INDEX.md")));
+            }
+        }
+        if (code && hasSkill(root, SCRIPTING_SKILL)) {
+            var skill = root.resolve(SCRIPTING_SKILL);
+            if (sb.length() > 0)
+                sb.append("\n\n");
+            sb.append("## ").append(SCRIPTING_SKILL).append("/SKILL.md\n").append(readSkillFile(skill.resolve("SKILL.md")));
+            var classes = skill.resolve("references").resolve("code").resolve("classes");
+            for (var cls : List.of("QP", "QPEx")) {
+                var methods = readSkillFile(classes.resolve(cls + ".md")).lines()
+                        .filter(l -> l.startsWith("### `public static") && l.contains("("))
+                        .map(l -> l.replaceFirst("^### `public static (final )?", "").replaceAll("`$", ""))
+                        .filter(sig -> leanFor == null || isRelevant(sig, leanFor))
+                        .distinct()
+                        .collect(java.util.stream.Collectors.joining("\n"));
+                if (!methods.isEmpty())
+                    sb.append("\n\n## Every static method of ").append(cls)
+                      .append(" (QuPath 0.7; use only these, or say you are unsure)\n").append(methods);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** QP/QPEx methods most scripts need; listed even in a lean prompt. */
+    private static final java.util.Set<String> CORE_METHODS = java.util.Set.of(
+            "getCurrentImageData", "getCurrentHierarchy", "getCurrentServer", "getProject", "getAnnotationObjects",
+            "getDetectionObjects", "getCellObjects", "getTileObjects", "getAllObjects", "getSelectedObjects",
+            "getSelectedObject", "getPathClass", "fireHierarchyUpdate", "addObject", "addObjects", "removeObjects",
+            "selectObjects", "selectAnnotations", "selectDetections", "runPlugin", "setImageType",
+            "setColorDeconvolutionStains", "classifyDetectionsByCentroid", "runObjectClassifier", "print", "buildFilePath",
+            "mkdirs", "createAnnotationsFromPixelClassifier", "getCurrentImageName", "resetSelection");
+    private static final java.util.Set<String> STOP_WORDS = java.util.Set.of(
+            "write", "script", "groovy", "with", "from", "that", "this", "have", "each", "make", "please", "using",
+            "scrivi", "uno", "della", "delle", "nella", "nelle", "come", "ogni", "image", "qupath");
+
+    private static boolean isRelevant(String signature, String request) {
+        var m = Pattern.compile("(\\w+)\\(").matcher(signature);
+        if (!m.find())
+            return false;
+        String name = m.group(1);
+        if (CORE_METHODS.contains(name))
+            return true;
+        String lower = name.toLowerCase();
+        for (var word : request.toLowerCase().split("[^a-z]+")) {
+            if (word.length() < 4 || STOP_WORDS.contains(word))
+                continue;
+            if (lower.contains(word.substring(0, Math.min(word.length(), 5))))
+                return true;
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------- colibri
+
+    private java.nio.file.Path colibriDir() {
+        String saved = COLIBRI_DIR_PREF.get();
+        if (saved != null && !saved.isBlank() && Colibri.launcher(java.nio.file.Path.of(saved)) != null)
+            return java.nio.file.Path.of(saved);
+        var dir = Colibri.defaultDir();
+        if (dir != null)
+            COLIBRI_DIR_PREF.set(dir.toString());
+        return dir;
+    }
+
+    private void buildColibriMenu() {
+        var start = new javafx.scene.control.MenuItem("Start server");
+        start.setOnAction(e -> runInBackground("colibri-start", this::startColibriAndWait));
+        var stop = new javafx.scene.control.MenuItem("Stop server");
+        stop.setOnAction(e -> runInBackground("colibri-stop", () -> {
+            Colibri.stop(colibriDir(), this::append);
+            append("[colibri stopped]\n");
+        }));
+        var fromOllama = new javafx.scene.control.MenuItem("Run an Ollama model with colibri...");
+        fromOllama.setOnAction(e -> runInBackground("colibri-import", this::importOllamaModel));
+        var useSetup = new javafx.scene.control.MenuItem("Use the model colibri's setup installed");
+        useSetup.setOnAction(e -> {
+            COLIBRI_MODEL_DIR_PREF.set("");
+            output.appendText("[colibri will serve the model its own setup configured - restart the server to switch]\n");
+        });
+        var folder = new javafx.scene.control.MenuItem("Set colibri folder...");
+        folder.setOnAction(e -> {
+            var chooser = new javafx.stage.DirectoryChooser();
+            chooser.setTitle("Choose the colibri folder (the one with c/coli)");
+            File picked = chooser.showDialog(this);
+            if (picked == null)
+                return;
+            if (Colibri.launcher(picked.toPath()) == null) {
+                output.appendText("[no c/coli in " + picked + " - pick the folder colibri was cloned into]\n");
+                return;
+            }
+            COLIBRI_DIR_PREF.set(picked.toString());
+            output.appendText("[colibri folder: " + picked + "]\n");
+        });
+        var help = new javafx.scene.control.MenuItem("How to install colibri");
+        help.setOnAction(e -> output.appendText("""
+
+                [colibri] runs large mixture-of-experts models on modest machines: hot experts on the GPU, warm ones in
+                RAM, cold ones on disk. Install (macOS/Linux):
+                    git clone https://github.com/JustVugg/colibri ~/colibri
+                    cd ~/colibri && ./start-here.sh
+                The setup checks the machine, recommends a model that fits, builds the engine and downloads the model.
+                Windows: run START-HERE.bat. Then choose 'colibri (local)' here; the server address is
+                http://127.0.0.1:8000. To reuse a model Ollama already downloaded, use 'Run an Ollama model with colibri'.
+                """));
+        colibriMenu.getItems().setAll(start, stop, new javafx.scene.control.SeparatorMenuItem(), fromOllama, useSetup,
+                new javafx.scene.control.SeparatorMenuItem(), folder, help);
+        colibriMenu.setTooltip(new javafx.scene.control.Tooltip("Start/stop the colibri server, or serve an Ollama model with it"));
+    }
+
+    private interface IoTask {
+        void run() throws Exception;
+    }
+
+    private void runInBackground(String name, IoTask task) {
+        Thread t = new Thread(() -> {
+            try {
+                task.run();
+            } catch (Exception ex) {
+                append("[colibri] " + ex.getMessage() + "\n");
+            }
+        }, name);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static int portOf(String url) {
+        try {
+            int port = URI.create(LocalLlm.trimUrl(url)).getPort();
+            return port > 0 ? port : 8000;
+        } catch (Exception e) {
+            return 8000;
+        }
+    }
+
+    /** Start colibri if it isn't answering, then wait until the model is loaded (large models take minutes). */
+    private void startColibriAndWait() throws Exception {
+        String url = COLIBRI_URL_PREF.get();
+        if (LocalLlm.isUp(url, false)) {
+            append("[colibri is already running at " + url + "]\n");
+            Platform.runLater(this::refreshLocalModels);
+            return;
+        }
+        var dir = colibriDir();
+        if (dir == null)
+            throw new IOException("colibri not found - use colibri > Set colibri folder..., or see 'How to install colibri'");
+        String modelDir = COLIBRI_MODEL_DIR_PREF.get();
+        var model = modelDir == null || modelDir.isBlank() ? null : java.nio.file.Path.of(modelDir);
+        append("[starting colibri" + (model == null ? " with its configured model" : " with " + model) + " - loading can take a few minutes]\n");
+        Colibri.start(dir, model, portOf(url), this::append);
+        long deadline = System.currentTimeMillis() + 20 * 60_000L;
+        while (!LocalLlm.isUp(url, false)) {
+            if (model != null && !Colibri.managedServerRunning())
+                throw new IOException("the colibri server stopped while loading - see the [colibri] lines above");
+            if (System.currentTimeMillis() > deadline)
+                throw new IOException("colibri didn't answer at " + url + " within 20 minutes; check 'c/coli logs -n 50'");
+            Thread.sleep(2000);
+        }
+        append("[colibri ready at " + url + "]\n");
+        Platform.runLater(this::refreshLocalModels);
+    }
+
+    /**
+     * Let colibri serve a model Ollama already downloaded: pick it, link Ollama's GGUF blob, run coli import, and
+     * restart the server with it. Only GGUF files of the architectures colibri supports can be used.
+     */
+    private void importOllamaModel() throws Exception {
+        var dir = colibriDir();
+        if (dir == null)
+            throw new IOException("colibri not found - use colibri > Set colibri folder..., or see 'How to install colibri'");
+        String ollamaUrl = OLLAMA_URL_PREF.get();
+        List<LocalLlm.ModelInfo> models;
+        try {
+            models = LocalLlm.listOllama(ollamaUrl);
+        } catch (Exception e) {
+            throw new IOException("Ollama isn't reachable at " + ollamaUrl + " - start it to list its models");
+        }
+        var usable = new java.util.LinkedHashMap<String, java.nio.file.Path>();
+        var refused = new ArrayList<String>();
+        for (var m : models) {
+            var show = LocalLlm.showOllama(ollamaUrl, m.id());
+            String arch = show.has("model_info") && show.getAsJsonObject("model_info").has("general.architecture")
+                    ? show.getAsJsonObject("model_info").get("general.architecture").getAsString() : "";
+            String format = show.has("details") && show.getAsJsonObject("details").has("format")
+                    ? show.getAsJsonObject("details").get("format").getAsString() : "";
+            java.nio.file.Path blob = null;
+            if (show.has("modelfile"))
+                for (var line : show.get("modelfile").getAsString().lines().toList())
+                    if (line.startsWith("FROM ") && line.contains("sha256-")) {
+                        blob = java.nio.file.Path.of(line.substring(5).trim());
+                        break;
+                    }
+            if (!"gguf".equals(format) || blob == null || !java.nio.file.Files.isRegularFile(blob))
+                refused.add(m.id() + " (" + (format.isBlank() ? "no local GGUF file" : format + ", not a GGUF file") + ")");
+            else if (!Colibri.SUPPORTED_ARCHITECTURES.contains(arch))
+                refused.add(m.id() + " (architecture " + arch + " isn't supported by colibri)");
+            else
+                usable.put(m.id(), blob);
+        }
+        if (!refused.isEmpty())
+            append("[colibri can't use: " + String.join("; ", refused) + "]\n");
+        if (usable.isEmpty()) {
+            append("[none of your Ollama models can run on colibri. It runs MoE families such as Qwen3/3.5/3.6, Qwen3-Coder,"
+                    + " DeepSeek V4, GLM-5, MiMo and Kimi; e.g. 'ollama pull qwen3.6:35b', or install a model with colibri's setup]\n");
+            return;
+        }
+        var choice = new java.util.concurrent.CompletableFuture<String>();
+        Platform.runLater(() -> {
+            var dialog = new javafx.scene.control.ChoiceDialog<>(usable.keySet().iterator().next(), usable.keySet());
+            dialog.initOwner(this);
+            dialog.setTitle("Run an Ollama model with colibri");
+            dialog.setHeaderText("colibri reads Ollama's file in place (no copy) and keeps hot experts on the GPU,\n"
+                    + "warm ones in RAM and cold ones on disk.");
+            dialog.setContentText("Model:");
+            choice.complete(dialog.showAndWait().orElse(null));
+        });
+        String picked = choice.get();
+        if (picked == null)
+            return;
+        var imports = java.nio.file.Path.of(System.getProperty("user.home"), "colibri-models", "from-ollama");
+        var modelDir = Colibri.importGguf(dir, usable.get(picked), picked, imports, this::append);
+        COLIBRI_MODEL_DIR_PREF.set(modelDir.toString());
+        append("[imported " + picked + " to " + modelDir + " - restarting colibri with it]\n");
+        Colibri.stop(dir, this::append);
+        startColibriAndWait();
     }
 
     private void openInEditor() {
