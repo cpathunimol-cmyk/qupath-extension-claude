@@ -32,6 +32,10 @@ In the catalog it is still listed as "QuPath Claude Code extension" (its origina
 updating; this repository keeps its name for the same reason.
 
 ## Skills (pathology review and QuPath scripting)
+**To build your own skills (new organs, IHC scoring, reporting templates, project conventions) see
+[SKILLS.md](SKILLS.md).** The Skills folder menu also has *Create a new skill…* and *Add an organ to the pathology
+skill…*.
+
 The window's **Skills folder** button points the extension at a folder containing `qupath-pathology/` and
 `qupath-scripting/` (each with a `SKILL.md`). On first use it picks up `~/.claude/skills` if the pathology skill is
 already there; otherwise it asks you to choose a folder and creates `qupath-pathology/` from a template. Use the

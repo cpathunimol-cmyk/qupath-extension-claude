@@ -14,8 +14,12 @@ Research-support only; never a definitive diagnosis. Always recommend confirmati
 4. Reply with: **Description** -> **Differential (ranked, with confidence)** -> **Evidence used (file names)** -> **Limitations / suggested stains or sampling**.
 
 ## Folder layout
-- `references/`: your documents. Prefer text/Markdown; add a short `INDEX.md` summarising each file.
-- `examples/`: `case01.png` + `case01.md` (diagnosis, grade, features, pitfalls).
+- `references/INDEX.md`: one line per organ folder.
+- `references/<organ>/INDEX.md`: a `Keywords: ...` line (words that point to this organ, any language), then one
+  line per card: `[Title](file.md) - key features` + `DDx: ... · IHC: ...`. Local models only see these lines.
+- `references/<organ>/<entity>.md`: one card per entity (definition, microscopy, grading, DDx, IHC, pitfalls, source).
+- `examples/<organ>/case01.png` + `case01.md` (diagnosis, grade, features, pitfalls).
+See https://github.com/cpathunimol-cmyk/qupath-extension-claude/blob/main/SKILLS.md
 
 ## Local conventions (edit me)
 - Preferred grading systems:

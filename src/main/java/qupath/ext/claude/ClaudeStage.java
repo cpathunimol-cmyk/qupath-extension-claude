@@ -144,7 +144,14 @@ public class ClaudeStage extends Stage {
             if (chooseSkillsDir() != null)
                 openSkillsFolder();
         });
-        skillsFolder.getItems().addAll(openItem, changeItem);
+        var newSkillItem = new javafx.scene.control.MenuItem("Create a new skill...");
+        newSkillItem.setOnAction(e -> createSkill());
+        var newOrganItem = new javafx.scene.control.MenuItem("Add an organ to the pathology skill...");
+        newOrganItem.setOnAction(e -> createOrgan());
+        var guideItem = new javafx.scene.control.MenuItem("How to build your own skills");
+        guideItem.setOnAction(e -> output.appendText(SKILLS_GUIDE_SHORT));
+        skillsFolder.getItems().addAll(openItem, changeItem, new javafx.scene.control.SeparatorMenuItem(),
+                newSkillItem, newOrganItem, guideItem);
         updateSkillsTooltip();
         exportMd.setDisable(true);
         exportMd.setTooltip(new javafx.scene.control.Tooltip("Saves the last response to " + EXPORT_DIR_PREF.get()));
@@ -582,6 +589,182 @@ public class ClaudeStage extends Stage {
                 : "Skills: " + saved));
     }
 
+    private static final String SKILLS_GUIDE_URL =
+            "https://github.com/cpathunimol-cmyk/qupath-extension-claude/blob/main/SKILLS.md";
+    private static final String SKILLS_GUIDE_SHORT = """
+
+            [skills] A skill is a folder with a SKILL.md (instructions) plus optional references/ and examples/.
+              - qupath-pathology/   image reviews. Add an organ: references/<organ>/INDEX.md (one line per card,
+                                    plus a 'Keywords: ...' line) and its cards; example images in examples/<organ>/.
+              - qupath-scripting/   code: SKILL.md + references/code/ (QuPath javadoc extract).
+              - qupath-<anything>/  your own skill, e.g. qupath-ihc-scoring. Its SKILL.md starts with
+                                    ---  name / description / keywords: ki67, mib1  ---
+                Claude Code reads it when its description fits; local models get it pasted in when a keyword
+                appears in the request, the image name or the project name.
+            Use 'Create a new skill...' or 'Add an organ...' in this menu to start from a template.
+            Full guide: %s
+            """.formatted(SKILLS_GUIDE_URL);
+
+    private String askText(String title, String header, String prompt) {
+        var dialog = new javafx.scene.control.TextInputDialog();
+        dialog.initOwner(this);
+        dialog.setTitle(title);
+        dialog.setHeaderText(header);
+        dialog.setContentText(prompt);
+        return dialog.showAndWait().map(String::strip).orElse("");
+    }
+
+    private static String slug(String s) {
+        return s.toLowerCase().replaceAll("[^a-z0-9]+", "-").replaceAll("(^-|-$)", "");
+    }
+
+    /** Create qupath-<name>/SKILL.md (plus references/ and examples/) from a template, then open the folder. */
+    private void createSkill() {
+        var root = resolveSkillsDir(true);
+        if (root == null)
+            return;
+        String name = slug(askText("Create a new skill", "Skill folders are named qupath-<name>, e.g. qupath-ihc-scoring.",
+                "Name:").replaceFirst("(?i)^qupath-", ""));
+        if (name.isEmpty())
+            return;
+        var dir = root.resolve("qupath-" + name);
+        if (java.nio.file.Files.exists(dir.resolve("SKILL.md"))) {
+            output.appendText("[" + dir + " already exists]\n");
+            GuiTools.browseDirectory(dir.toFile());
+            return;
+        }
+        String keywords = askText("Create a new skill", "Words that should switch this skill on for local models\n"
+                + "(found in the request, image name or project name). Comma-separated.", "Keywords:");
+        try {
+            java.nio.file.Files.createDirectories(dir.resolve("references"));
+            java.nio.file.Files.createDirectories(dir.resolve("examples"));
+            String template = new String(readResource("extra-skill-template.md"), StandardCharsets.UTF_8)
+                    .replace("{{name}}", "qupath-" + name)
+                    .replace("{{keywords}}", keywords.isBlank() ? name.replace('-', ',') : keywords);
+            java.nio.file.Files.writeString(dir.resolve("SKILL.md"), template);
+            output.appendText("[created " + dir.resolve("SKILL.md") + " - edit its description and instructions]\n");
+            GuiTools.browseDirectory(dir.toFile());
+        } catch (IOException ex) {
+            output.appendText("[could not create the skill] " + ex.getMessage() + "\n");
+        }
+    }
+
+    /** Create qupath-pathology/references/<organ>/INDEX.md and examples/<organ>/ from a template. */
+    private void createOrgan() {
+        var root = resolveSkillsDir(true);
+        if (root == null || !hasSkill(root, PATHOLOGY_SKILL))
+            return;
+        String organ = slug(askText("Add an organ", "Creates references/<organ>/ and examples/<organ>/ in the pathology skill.",
+                "Organ (e.g. lung, thyroid):"));
+        if (organ.isEmpty())
+            return;
+        var skill = root.resolve(PATHOLOGY_SKILL);
+        var refs = skill.resolve("references").resolve(organ);
+        try {
+            java.nio.file.Files.createDirectories(refs);
+            java.nio.file.Files.createDirectories(skill.resolve("examples").resolve(organ));
+            if (!java.nio.file.Files.exists(refs.resolve("INDEX.md"))) {
+                String keywords = askText("Add an organ", "Other words that point to this organ (any language),\n"
+                        + "e.g. for lung: polmon, pulmonary, bronch, NSCLC. Comma-separated.", "Keywords:");
+                java.nio.file.Files.writeString(refs.resolve("INDEX.md"), """
+                        # %s - reference cards
+
+                        Keywords: %s
+
+                        One line per card: [Title](file.md) - key microscopic features
+                          DDx: ... · IHC: ...
+
+                        - [Example entity](example-entity.md) - feature 1, feature 2, feature 3
+                          DDx: entity A, entity B · IHC: marker +ve
+                        """.formatted(organ.substring(0, 1).toUpperCase() + organ.substring(1),
+                        keywords.isBlank() ? organ : organ + ", " + keywords));
+            }
+            output.appendText("[organ folder ready: " + refs + " - add one .md card per entity and list it in INDEX.md;"
+                    + " also add a line for it in references/INDEX.md]\n");
+            GuiTools.browseDirectory(refs.toFile());
+        } catch (IOException ex) {
+            output.appendText("[could not create the organ folder] " + ex.getMessage() + "\n");
+        }
+    }
+
+    /** A user skill folder named qupath-* (other than the two built-in ones), described by its SKILL.md frontmatter. */
+    private record ExtraSkill(java.nio.file.Path dir, String name, String description, List<String> keywords) {
+        /** True if a keyword (or, without keywords, a word of the folder name after "qupath-") occurs in {@code text}. */
+        boolean matches(String text) {
+            var words = keywords.isEmpty()
+                    ? List.of(name.substring("qupath-".length()).split("-")) : keywords;
+            return words.stream().map(w -> w.trim().toLowerCase()).anyMatch(w -> w.length() >= 3 && text.contains(w));
+        }
+    }
+
+    /** Skills the user added next to the built-in ones: folders named qupath-something with a SKILL.md. */
+    private static List<ExtraSkill> extraSkills(java.nio.file.Path root) {
+        var out = new ArrayList<ExtraSkill>();
+        if (root == null || !java.nio.file.Files.isDirectory(root))
+            return out;
+        try (var dirs = java.nio.file.Files.list(root)) {
+            for (var dir : dirs.sorted().toList()) {
+                String name = dir.getFileName().toString();
+                if (!name.startsWith("qupath-") || name.equals(PATHOLOGY_SKILL) || name.equals(SCRIPTING_SKILL)
+                        || !java.nio.file.Files.isRegularFile(dir.resolve("SKILL.md")))
+                    continue;
+                var front = frontmatter(readSkillFile(dir.resolve("SKILL.md")));
+                var keywords = new ArrayList<String>();
+                for (var k : front.getOrDefault("keywords", "").replaceAll("[\\[\\]\"]", "").split(","))
+                    if (!k.isBlank())
+                        keywords.add(k.trim());
+                out.add(new ExtraSkill(dir, name, front.getOrDefault("description", ""), keywords));
+            }
+        } catch (IOException ignored) {
+        }
+        return out;
+    }
+
+    /** The simple key: value lines of a SKILL.md frontmatter block. */
+    private static java.util.Map<String, String> frontmatter(String text) {
+        var map = new java.util.HashMap<String, String>();
+        var lines = text.lines().toList();
+        if (lines.isEmpty() || !lines.get(0).strip().equals("---"))
+            return map;
+        for (int i = 1; i < lines.size() && !lines.get(i).strip().equals("---"); i++) {
+            int c = lines.get(i).indexOf(':');
+            if (c > 0)
+                map.put(lines.get(i).substring(0, c).strip().toLowerCase(), lines.get(i).substring(c + 1).strip());
+        }
+        return map;
+    }
+
+    /**
+     * Words pointing to each organ folder of the pathology skill's references/: the folder name, a "Keywords:" line in
+     * its INDEX.md, and built-in synonyms for the bundled organs. New organ folders work without code changes.
+     */
+    private static java.util.Map<String, List<String>> organWords(java.nio.file.Path references) {
+        var map = new java.util.LinkedHashMap<String, List<String>>();
+        if (!java.nio.file.Files.isDirectory(references))
+            return map;
+        try (var dirs = java.nio.file.Files.list(references)) {
+            for (var dir : dirs.sorted().toList()) {
+                if (!java.nio.file.Files.isRegularFile(dir.resolve("INDEX.md")))
+                    continue;
+                String organ = dir.getFileName().toString();
+                var words = new ArrayList<String>();
+                words.add(organ.toLowerCase().replace('-', ' '));
+                words.addAll(ORGAN_WORDS.getOrDefault(organ, List.of()));
+                readSkillFile(dir.resolve("INDEX.md")).lines()
+                        .filter(l -> l.toLowerCase().startsWith("keywords:"))
+                        .findFirst()
+                        .ifPresent(l -> {
+                            for (var k : l.substring(9).split(","))
+                                if (k.strip().length() >= 3)
+                                    words.add(k.strip().toLowerCase());
+                        });
+                map.put(organ, words);
+            }
+        } catch (IOException ignored) {
+        }
+        return map;
+    }
+
     /** Point Claude at the skills by absolute path, so they work whether or not the CLI auto-discovers them. */
     private static String skillsBlock(java.nio.file.Path root, boolean imageAttached) {
         var sb = new StringBuilder();
@@ -592,6 +775,10 @@ public class ClaudeStage extends Stage {
             sb.append("\n- QuPath code: if the request involves writing or fixing a script, read ")
               .append(root.resolve(SCRIPTING_SKILL).resolve("SKILL.md"))
               .append(" first and check every API call against its references/.");
+        for (var extra : extraSkills(root))
+            sb.append("\n- Extra skill ").append(extra.name()).append(": ")
+              .append(extra.description().isBlank() ? "(no description)." : extra.description().replaceFirst("([^.])$", "$1."))
+              .append(" If relevant, read ").append(extra.dir().resolve("SKILL.md")).append(".");
         return sb.length() == 0 ? "" : "\n\nSKILLS" + sb;
     }
 
@@ -827,7 +1014,7 @@ public class ClaudeStage extends Stage {
         }
     }
 
-    /** Organ folders of the pathology skill, and words that point to each. */
+    /** Extra words (Italian/English stems) for the organ folders the bundled skill ships with. */
     private static final java.util.Map<String, List<String>> ORGAN_WORDS = java.util.Map.of(
             "skin", List.of("skin", "cute", "derm", "melan", "nev", "keratos", "epiderm"),
             "breast", List.of("breast", "mammar", "mammell", "seno", "ductal", "lobular"),
@@ -846,7 +1033,7 @@ public class ClaudeStage extends Stage {
             var skill = root.resolve(PATHOLOGY_SKILL);
             sb.append("## ").append(PATHOLOGY_SKILL).append("/SKILL.md\n").append(readSkillFile(skill.resolve("SKILL.md")));
             var organs = new ArrayList<String>();
-            ORGAN_WORDS.forEach((organ, words) -> {
+            organWords(skill.resolve("references")).forEach((organ, words) -> {
                 if (words.stream().anyMatch(hints::contains))
                     organs.add(organ);
             });
@@ -872,9 +1059,19 @@ public class ClaudeStage extends Stage {
                         .distinct()
                         .collect(java.util.stream.Collectors.joining("\n"));
                 if (!methods.isEmpty())
-                    sb.append("\n\n## Every static method of ").append(cls)
+                    sb.append("\n\n## ").append(leanFor == null ? "Every" : "Common and matching").append(" static method of ").append(cls)
                       .append(" (QuPath 0.7; use only these, or say you are unsure)\n").append(methods);
             }
+        }
+        for (var extra : extraSkills(root)) {
+            if (!extra.matches(hints))
+                continue;
+            String text = readSkillFile(extra.dir().resolve("SKILL.md"));
+            if (text.length() > 8000)
+                text = text.substring(0, 8000) + "\n[... truncated]";
+            if (sb.length() > 0)
+                sb.append("\n\n");
+            sb.append("## ").append(extra.name()).append("/SKILL.md\n").append(text);
         }
         return sb.toString();
     }
