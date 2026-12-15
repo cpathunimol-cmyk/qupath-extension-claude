@@ -4,6 +4,11 @@ A **skill** is a folder of plain-text instructions and reference material that t
 Skills are how you teach it your grading systems, your lab's conventions, your reporting style and the QuPath API,
 without retraining any model. They work with every backend (Claude Code, Ollama, colibri).
 
+> **Shortcut:** [QuPath Skill Builder](https://github.com/cpathunimol-cmyk/qupath-extension-skill-builder) (same
+> catalog) does most of this guide for you: it creates skills and organs, turns web pages, wiki pages and PDF/DOCX
+> documents into reference cards (with an LLM or verbatim), exports example images from QuPath, lets you review every
+> card before it's added, and rebuilds the INDEX files. This guide explains the layout it produces.
+
 ## Where skills live
 
 Choose the folder once with **Skills folder** (arrow menu > *Change skills folder…*). It holds one sub-folder per skill:

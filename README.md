@@ -34,7 +34,9 @@ updating; this repository keeps its name for the same reason.
 ## Skills (pathology review and QuPath scripting)
 **To build your own skills (new organs, IHC scoring, reporting templates, project conventions) see
 [SKILLS.md](SKILLS.md).** The Skills folder menu also has *Create a new skill…* and *Add an organ to the pathology
-skill…*.
+skill…*. To **fill** skills from web pages, wiki pages (e.g. Libre Pathology), PDF/DOCX documents and QuPath images,
+with a review step, install [QuPath Skill Builder](https://github.com/cpathunimol-cmyk/qupath-extension-skill-builder)
+from the same catalog.
 
 The window's **Skills folder** button points the extension at a folder containing `qupath-pathology/` and
 `qupath-scripting/` (each with a `SKILL.md`). On first use it picks up `~/.claude/skills` if the pathology skill is
