@@ -1,15 +1,35 @@
 # QuPath LLM Assistant
 
 Adds **Extensions > LLM Assistant > QuPath LLM Assistant…** to QuPath 0.7+. Prompts are sent, together with optional
-image/selection context, to one of three backends chosen in the window's **Backend** list:
+image/selection context, to one of four backends chosen in the window's **Backend** list:
 
 | Backend | What runs | Needs |
 |---|---|---|
 | Claude Code | the [`claude` CLI](https://claude.com/claude-code); it reads the skills and the attached image itself | `claude` installed and logged in (`claude auth login`) |
 | Ollama (local) | any chat model you pulled into [Ollama](https://ollama.com), on this machine | Ollama running (default `http://127.0.0.1:11434`) |
 | colibri (local) | [colibri](https://github.com/JustVugg/colibri): large MoE models on modest machines, hot experts on the GPU, warm ones in RAM, cold ones on disk | colibri installed (`git clone https://github.com/JustVugg/colibri ~/colibri && cd ~/colibri && ./start-here.sh`) |
+| AnythingLLM (local) | an [AnythingLLM](https://anythingllm.com) workspace, which picks the model and retrieves passages from its documents | AnythingLLM running (default `http://127.0.0.1:3001`) and a Developer API key |
 
 Generated Groovy code can be opened in the script editor for review.
+
+## AnythingLLM (retrieval from your documents)
+- **Setup:** create a Developer API key in AnythingLLM, choose **AnythingLLM (local)** as the backend, open
+  **AnythingLLM settings...**, paste the key and press *Test connection*. The key is kept in QuPath's preferences.
+- **One workspace per organ:** workspaces named `organ-<organ>` are mapped automatically; other names can be added to
+  the table by hand. The organ comes from your selection in the window, then an `organ` or `tissue` value in the image
+  metadata, then names in the request, image or project. If that isn't enough you are asked.
+- **The workspace sets the model**; the extension's model list is not used.
+- **System prompt:** the API takes none, so paste [anythingllm-workspace-prompt.md](anythingllm-workspace-prompt.md)
+  into the workspace's chat settings to get the same behaviour as the other backends.
+- **What is sent:** your question, object IDs (A1, A2...) with classes and measurements, and the image you attach.
+  File, project and object names are left out. AnythingLLM keeps each chat in its database, images included.
+- **Sources** are listed under the answer, numbered as the `[CONTEXT n]` the model cites. Check them: a high score
+  doesn't guarantee a relevant passage.
+- **Local cards:** if the workspace has no documents, or no source reaches the score set in the settings (0.30), the
+  request is repeated with `qupath-pathology/SKILL.md` and the best-matching cards of the organ, and the answer is
+  labelled. Cards are matched on the words of the question and class names, so name the lesion or feature.
+  The fallback can be turned off.
+- Only this computer is accepted as the server unless you allow otherwise in the settings.
 
 ## Local models
 - The model list fills from the server (↻ reloads it). Models marked *(vision)* can read the attached region; with a

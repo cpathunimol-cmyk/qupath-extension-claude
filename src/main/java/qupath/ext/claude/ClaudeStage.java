@@ -48,10 +48,11 @@ public class ClaudeStage extends Stage {
             new javafx.scene.control.ComboBox<>(javafx.collections.FXCollections.observableArrayList(
                     MODEL_DEFAULT, "sonnet", "opus", "fable", "haiku"));
     private final javafx.scene.control.Label modelLabel = new javafx.scene.control.Label();
+    private final javafx.scene.control.Label modelCaption = new javafx.scene.control.Label("Model:");
 
     /** Where prompts go: the claude CLI, or a model served locally by Ollama or colibri. */
     private enum Backend {
-        CLAUDE("Claude Code"), OLLAMA("Ollama (local)"), COLIBRI("colibri (local)");
+        CLAUDE("Claude Code"), OLLAMA("Ollama (local)"), COLIBRI("colibri (local)"), ANYTHINGLLM("AnythingLLM (local)");
         private final String label;
         Backend(String label) {
             this.label = label;
@@ -67,6 +68,11 @@ public class ClaudeStage extends Stage {
     private final Button refreshModels = new Button("\u21bb");
     private final javafx.scene.control.MenuButton colibriMenu = new javafx.scene.control.MenuButton("colibri");
     private final CheckBox think = new CheckBox("Think");
+    private final AnythingPanel anything;
+    private static final String ATTACH_SCREENSHOT = "Attach viewer screenshot";
+    /** Code requests for AnythingLLM; narrower than CODE_REQUEST, which matches words like "annotation". */
+    private static final Pattern SCRIPT_REQUEST =
+            Pattern.compile("\\b(script\\w*|groovy|macro|code|codice|snippet)\\b", Pattern.CASE_INSENSITIVE);
     /** Local models by the label shown in the model list. */
     private final java.util.Map<String, LocalLlm.ModelInfo> localModels = new java.util.concurrent.ConcurrentHashMap<>();
     /** True while the model list is being refilled, so the refill isn't saved as the user's choice. */
@@ -166,6 +172,8 @@ public class ClaudeStage extends Stage {
             if (switchingModels)
                 return;
             var backend = backendChoice.getValue();
+            if (backend == Backend.ANYTHINGLLM)
+                return;
             if (backend == Backend.CLAUDE)
                 MODEL_PREF.set(newV == null ? MODEL_DEFAULT : newV);
             else
@@ -191,21 +199,32 @@ public class ClaudeStage extends Stage {
         } catch (Exception ex) {
             saved = Backend.CLAUDE;
         }
+        anything = new AnythingPanel(this, anythingHost(), this::appendNow);
+        anything.setOnWorkspaceModel(this::updateModelLabel);
+        input.textProperty().addListener((obs, was, now) -> {
+            if (backendChoice.getValue() == Backend.ANYTHINGLLM && !now.isEmpty())
+                anything.typed(now);
+        });
+        qupath.imageDataProperty().addListener((obs, was, now) -> {
+            if (backendChoice.getValue() == Backend.ANYTHINGLLM)
+                anything.imageChanged();
+        });
         backendChoice.setValue(saved);
         backendChoice.valueProperty().addListener((obs, oldV, newV) -> onBackendChanged(newV));
         onBackendChanged(saved);
 
         var top = new VBox(4,
                 new HBox(8, new javafx.scene.control.Label("Backend:"), backendChoice,
-                        new javafx.scene.control.Label("Model:"), modelChoice, refreshModels, think, colibriMenu),
+                        modelCaption, modelChoice, refreshModels, think, colibriMenu),
                 new HBox(8, includeContext, claudePath, serverUrl),
+                anything.row,
                 modelLabel);
         HBox.setHgrow(claudePath, Priority.ALWAYS);
         HBox.setHgrow(serverUrl, Priority.ALWAYS);
         for (var row : top.getChildren())
             if (row instanceof HBox box)
                 box.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
-        var bottom = new VBox(6, new HBox(6, attach, skillsFolder, exportMd), new HBox(6, input, send), openScript,
+        var bottom = new VBox(6, anything.sourcesPane, new HBox(6, attach, skillsFolder, exportMd), new HBox(6, input, send), openScript,
                 new javafx.scene.control.Label("Research use only - not a validated diagnostic tool."));
         var root = new BorderPane(output);
         root.setTop(top);
@@ -223,6 +242,15 @@ public class ClaudeStage extends Stage {
         send.setDisable(true);
         lastPrompt = prompt;
         output.appendText("\n> " + prompt + "\n\n");
+        if (backendChoice.getValue() == Backend.ANYTHINGLLM) {
+            try {
+                sendAnything(prompt);
+            } catch (Exception ex) {
+                output.appendText("[AnythingLLM] " + ex.getMessage() + "\n");
+                send.setDisable(false);
+            }
+            return;
+        }
         String full = includeContext.isSelected() ? buildContext() + "\nREQUEST\n" + prompt : prompt;
         final ImageJob job = attach.getValue().equals(ATTACH_NONE) ? null : captureImageJob(attach.getValue());
         if (!attach.getValue().equals(ATTACH_NONE) && job == null) {
@@ -414,6 +442,10 @@ public class ClaudeStage extends Stage {
     private void updateModelLabel() {
         String v = modelChoice.getValue();
         var backend = backendChoice.getValue();
+        if (backend == Backend.ANYTHINGLLM) {
+            modelLabel.setText(anything == null ? "" : anything.modelDescription());
+            return;
+        }
         if (backend == null || backend == Backend.CLAUDE) {
             modelLabel.setText(v == null || v.isBlank() || v.equals(MODEL_DEFAULT)
                     ? "using the claude CLI's own default model" : "will run as: " + v);
@@ -446,7 +478,8 @@ public class ClaudeStage extends Stage {
             sb.append("# QuPath LLM Assistant note\n\n");
             sb.append("- Date: ").append(java.time.LocalDateTime.now()).append("\n");
             sb.append("- Backend: ").append(backendChoice.getValue()).append("\n");
-            sb.append("- Model: ").append(modelChoice.getValue()).append("\n");
+            sb.append("- Model: ").append(backendChoice.getValue() == Backend.ANYTHINGLLM
+                    ? anything.modelDescription() : modelChoice.getValue()).append("\n");
             var imageData = qupath.getImageData();
             if (imageData != null)
                 sb.append("- Image: ").append(imageData.getServer().getMetadata().getName()).append("\n");
@@ -516,7 +549,7 @@ public class ClaudeStage extends Stage {
         return "'" + s.replace("'", "'\\''") + "'";
     }
 
-    private static boolean hasSkill(java.nio.file.Path root, String name) {
+    static boolean hasSkill(java.nio.file.Path root, String name) {
         return root != null && java.nio.file.Files.isRegularFile(root.resolve(name).resolve("SKILL.md"));
     }
 
@@ -738,7 +771,7 @@ public class ClaudeStage extends Stage {
      * Words pointing to each organ folder of the pathology skill's references/: the folder name, a "Keywords:" line in
      * its INDEX.md, and built-in synonyms for the bundled organs. New organ folders work without code changes.
      */
-    private static java.util.Map<String, List<String>> organWords(java.nio.file.Path references) {
+    static java.util.Map<String, List<String>> organWords(java.nio.file.Path references) {
         var map = new java.util.LinkedHashMap<String, List<String>>();
         if (!java.nio.file.Files.isDirectory(references))
             return map;
@@ -843,8 +876,21 @@ public class ClaudeStage extends Stage {
         if (b == null)
             b = Backend.CLAUDE;
         BACKEND_PREF.set(b.name());
-        boolean local = b != Backend.CLAUDE;
-        setVisibleManaged(claudePath, !local);
+        boolean workspaceBackend = b == Backend.ANYTHINGLLM;
+        boolean local = b == Backend.OLLAMA || b == Backend.COLIBRI;
+        setVisibleManaged(claudePath, b == Backend.CLAUDE);
+        setVisibleManaged(anything.row, workspaceBackend);
+        setVisibleManaged(anything.sourcesPane, workspaceBackend);
+        setVisibleManaged(modelChoice, !workspaceBackend);
+        modelCaption.setVisible(!workspaceBackend);
+        modelCaption.setManaged(!workspaceBackend);
+        if (workspaceBackend && !attach.getItems().contains(ATTACH_SCREENSHOT))
+            attach.getItems().add(ATTACH_SCREENSHOT);
+        if (!workspaceBackend) {
+            if (ATTACH_SCREENSHOT.equals(attach.getValue()))
+                attach.setValue(ATTACH_NONE);
+            attach.getItems().remove(ATTACH_SCREENSHOT);
+        }
         setVisibleManaged(serverUrl, local);
         setVisibleManaged(refreshModels, local);
         setVisibleManaged(think, local);
@@ -857,7 +903,7 @@ public class ClaudeStage extends Stage {
                 String saved = modelPref(b).get();
                 modelChoice.getItems().setAll(saved == null || saved.isBlank() ? List.of() : List.of(saved));
                 modelChoice.setValue(saved == null || saved.isBlank() ? null : saved);
-            } else {
+            } else if (b == Backend.CLAUDE) {
                 modelChoice.getItems().setAll(MODEL_DEFAULT, "sonnet", "opus", "fable", "haiku");
                 String saved = MODEL_PREF.get();
                 modelChoice.setValue(saved == null || saved.isBlank() ? MODEL_DEFAULT : saved);
@@ -865,12 +911,14 @@ public class ClaudeStage extends Stage {
         } finally {
             switchingModels = false;
         }
-        input.setPromptText(local
+        input.setPromptText(workspaceBackend ? "Ask the workspace, e.g. 'describe the attached region'" : local
                 ? "Ask the local model, e.g. 'describe the attached region' or 'write a script to count cells per class'"
                 : "Ask Claude, e.g. 'write a script to count tumour cells per annotation'");
         updateModelLabel();
         if (local)
             refreshLocalModels();
+        if (workspaceBackend)
+            anything.refresh();
     }
 
     private static void setVisibleManaged(javafx.scene.Node n, boolean on) {
@@ -880,7 +928,7 @@ public class ClaudeStage extends Stage {
 
     private void saveServerUrlAndRefresh() {
         var b = backendChoice.getValue();
-        if (b == null || b == Backend.CLAUDE)
+        if (b != Backend.OLLAMA && b != Backend.COLIBRI)
             return;
         String url = LocalLlm.trimUrl(serverUrl.getText());
         if (url.isBlank() || url.equals(LocalLlm.trimUrl(urlPref(b).get())))
@@ -893,7 +941,7 @@ public class ClaudeStage extends Stage {
     /** Ask the local server which models it has and fill the model list (in the background). */
     private void refreshLocalModels() {
         final Backend b = backendChoice.getValue();
-        if (b == null || b == Backend.CLAUDE)
+        if (b != Backend.OLLAMA && b != Backend.COLIBRI)
             return;
         final String url = urlPref(b).get();
         Thread t = new Thread(() -> {
@@ -1006,7 +1054,7 @@ public class ClaudeStage extends Stage {
         t.start();
     }
 
-    private static String readSkillFile(java.nio.file.Path f) {
+    static String readSkillFile(java.nio.file.Path f) {
         try {
             return java.nio.file.Files.isRegularFile(f) ? java.nio.file.Files.readString(f) : "";
         } catch (IOException e) {
@@ -1037,7 +1085,7 @@ public class ClaudeStage extends Stage {
      * signatures for code requests. With {@code leanFor} set (colibri, where a CPU reads the prompt at a few tokens a
      * second) only the common methods and those whose names match words of that request are listed.
      */
-    private static String localSkillText(java.nio.file.Path root, boolean image, boolean code, String hints, String leanFor) {
+    static String localSkillText(java.nio.file.Path root, boolean image, boolean code, String hints, String leanFor) {
         var sb = new StringBuilder();
         if (image && hasSkill(root, PATHOLOGY_SKILL)) {
             var skill = root.resolve(PATHOLOGY_SKILL);
@@ -1113,6 +1161,111 @@ public class ClaudeStage extends Stage {
                 return true;
         }
         return false;
+    }
+
+    // ---------------------------------------------------------------- AnythingLLM
+
+    private AnythingPanel.Host anythingHost() {
+        return new AnythingPanel.Host() {
+            @Override
+            public java.util.Map<String, List<String>> organWords() {
+                var dir = resolveSkillsDir(false);
+                return dir == null ? java.util.Map.of()
+                        : ClaudeStage.organWords(dir.resolve(PATHOLOGY_SKILL).resolve("references"));
+            }
+
+            @Override
+            public String metadataOrgan() {
+                return ClaudeStage.this.metadataOrgan();
+            }
+
+            @Override
+            public String imageAndProjectName() {
+                var imageData = qupath.getImageData();
+                String image = imageData == null ? "" : imageData.getServer().getMetadata().getName();
+                return image + " " + (qupath.getProject() == null ? "" : qupath.getProject().getName());
+            }
+
+            @Override
+            public java.nio.file.Path skillsDir() {
+                return resolveSkillsDir(false);
+            }
+        };
+    }
+
+    /** An "organ" (or "tissue") value in the project entry's metadata or the image's properties. */
+    private String metadataOrgan() {
+        var imageData = qupath.getImageData();
+        if (imageData == null)
+            return null;
+        var project = qupath.getProject();
+        var entry = project == null ? null : project.getEntry(imageData);
+        for (var key : List.of("organ", "organo", "tissue")) {
+            if (entry != null)
+                for (var e : entry.getMetadataMap().entrySet())
+                    if (e.getKey().equalsIgnoreCase(key) && !e.getValue().isBlank())
+                        return e.getValue();
+            if (imageData.getProperty(key) instanceof String s && !s.isBlank())
+                return s;
+        }
+        return null;
+    }
+
+    private void sendAnything(String prompt) {
+        var host = anythingHost();
+        boolean code = SCRIPT_REQUEST.matcher(prompt).find();
+        var context = includeContext.isSelected() ? CaseContext.of(qupath.getImageData()) : null;
+        String mode = attach.getValue();
+        java.util.concurrent.Callable<byte[]> image = null;
+        String note = "";
+        if (mode.equals(ATTACH_SCREENSHOT)) {
+            var viewer = qupath.getViewer();
+            if (viewer != null && viewer.hasServer()) {
+                var shot = GuiTools.makeViewerSnapshot(viewer);
+                image = () -> png(shot);
+                note = "The attached image is a screenshot of the viewer, with any visible object outlines.";
+            }
+        } else if (!mode.equals(ATTACH_NONE)) {
+            var job = captureImageJob(mode);
+            if (job != null) {
+                image = () -> java.nio.file.Files.readAllBytes(writeImage(job));
+                var selected = qupath.getViewer().getSelectedObject();
+                String id = context == null || selected == null ? null : context.ids().get(selected);
+                note = mode.equals(ATTACH_SELECTION)
+                        ? "The attached image is the bounding box of " + (id == null ? "the selected object" : "[" + id + "]") + "."
+                        : "The attached image is the region currently in the viewer.";
+                note += String.format(" Downsample %.2f.", job.downsample());
+            }
+        }
+        if (!mode.equals(ATTACH_NONE) && image == null) {
+            output.appendText("[no image or region to attach]\n");
+            send.setDisable(false);
+            return;
+        }
+        var skillsDir = host.skillsDir();
+        String scripting = code ? localSkillText(skillsDir, false, true, "", null) : "";
+        var request = new AnythingPanel.Request(prompt, context == null ? "" : context.text(), note, image, code,
+                scripting, anything.manualOrgan(), host.metadataOrgan(), prompt + " " + host.imageAndProjectName(),
+                host.organWords(), skillsDir);
+        anything.send(request, () -> send.setDisable(false), this::finishResponse);
+    }
+
+    /** PNG bytes, scaled down like attached regions if the screen is very large. */
+    private static byte[] png(java.awt.image.BufferedImage img) throws IOException {
+        double scale = Math.min(1.0, MAX_IMAGE_SIDE / (double) Math.max(img.getWidth(), img.getHeight()));
+        if (scale < 1) {
+            var small = new java.awt.image.BufferedImage((int) (img.getWidth() * scale), (int) (img.getHeight() * scale),
+                    java.awt.image.BufferedImage.TYPE_INT_RGB);
+            var g = small.createGraphics();
+            g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                    java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.drawImage(img, 0, 0, small.getWidth(), small.getHeight(), null);
+            g.dispose();
+            img = small;
+        }
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(img, "png", out);
+        return out.toByteArray();
     }
 
     // ---------------------------------------------------------------- colibri
@@ -1295,6 +1448,10 @@ public class ClaudeStage extends Stage {
         ScriptEditor editor = qupath.getScriptEditor();
         if (editor != null)
             editor.showScript("LLM Assistant script", lastScript);
+    }
+
+    private void appendNow(String s) {
+        output.appendText(s);
     }
 
     private void append(String s) {

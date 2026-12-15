@@ -27,6 +27,6 @@ public class ClaudeExtension implements QuPathExtension {
 
     @Override
     public String getDescription() {
-        return "Ask an LLM (Claude Code, or a local model via Ollama or colibri) about the current image/project and generate Groovy scripts.";
+        return "Ask an LLM (Claude Code, or a local model via Ollama, colibri or AnythingLLM) about the current image/project and generate Groovy scripts.";
     }
 }
