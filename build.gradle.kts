@@ -6,7 +6,7 @@ plugins {
 qupathExtension {
     name = "qupath-extension-claude"
     group = "io.github.qupath"
-    version = "0.2.0"
+    version = "0.2.1"
     description = "QuPath LLM Assistant: Claude Code, Ollama, colibri and AnythingLLM in QuPath"
     automaticModule = "io.github.qupath.extension.claude"
 }
