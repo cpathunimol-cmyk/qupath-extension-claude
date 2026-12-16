@@ -45,3 +45,12 @@ When asked for code:
   so in the notes if a script does.
 - Write no import lines for QP/QPEx helpers or core classes: the script editor imports them by default. Import only
   other classes, with their full real package; never guess one. There is no qupath.lib.classes package.
+- ImageJ and other non-QuPath classes are NOT imported by default, so each one the script names needs its own
+  import, also when it is only used for a constant: ImageProcessor.NO_LUT_UPDATE needs import ij.process.ImageProcessor.
+  Likewise ij.IJ, ij.ImagePlus, ij.process.ByteProcessor, ij.plugin.filter.ThresholdToSelection,
+  ij.plugin.filter.RankFilters. Before replying, check every class name in the script is either imported by default
+  or has an import line.
+- ImageJ ROI to QuPath ROI: the origin arguments follow the ImageJ convention (negative, in downsampled pixels).
+  With pixels read from RegionRequest request, write exactly:
+  IJTools.convertToROI(ijRoi, -request.getX() / downsample, -request.getY() / downsample, downsample, roi.getImagePlane())
+  Passing request.getX(), request.getY() puts objects in the wrong place without any error.

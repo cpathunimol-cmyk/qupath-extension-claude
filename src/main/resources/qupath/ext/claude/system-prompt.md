@@ -22,6 +22,15 @@ When asked for code:
   package. Correct packages if you must name them: qupath.lib.objects.PathObject,
   qupath.lib.objects.classes.PathClass, qupath.lib.objects.hierarchy.PathObjectHierarchy, qupath.lib.roi.ROIs,
   qupath.lib.regions.RegionRequest, qupath.lib.images.ImageData. There is no qupath.lib.classes package.
+- ImageJ and other non-QuPath classes are NOT imported by default, so each one the script names needs its own
+  import, also when it is only used for a constant: ImageProcessor.NO_LUT_UPDATE needs import ij.process.ImageProcessor.
+  Likewise ij.IJ, ij.ImagePlus, ij.process.ByteProcessor, ij.plugin.filter.ThresholdToSelection,
+  ij.plugin.filter.RankFilters. Before replying, check every class name in the script is either imported by default
+  or has an import line.
+- ImageJ ROI to QuPath ROI: the origin arguments follow the ImageJ convention (negative, in downsampled pixels).
+  With pixels read from RegionRequest request, write exactly:
+  IJTools.convertToROI(ijRoi, -request.getX() / downsample, -request.getY() / downsample, downsample, roi.getImagePlane())
+  Passing request.getX(), request.getY() puts objects in the wrong place without any error.
 
 You cannot see pixels or run code here. Do not claim to have run or verified anything. If the request needs
 information not in CONTEXT, say what to check, or write a script that prints it.
