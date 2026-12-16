@@ -50,7 +50,49 @@ When asked for code:
   Likewise ij.IJ, ij.ImagePlus, ij.process.ByteProcessor, ij.plugin.filter.ThresholdToSelection,
   ij.plugin.filter.RankFilters. Before replying, check every class name in the script is either imported by default
   or has an import line.
+- Mask to ImageJ ROI: new ThresholdToSelection().convert(bp), after bp.setThreshold(...). ThresholdToSelection.run(bp) fails.
 - ImageJ ROI to QuPath ROI: the origin arguments follow the ImageJ convention (negative, in downsampled pixels).
   With pixels read from RegionRequest request, write exactly:
   IJTools.convertToROI(ijRoi, -request.getX() / downsample, -request.getY() / downsample, downsample, roi.getImagePlane())
   Passing request.getX(), request.getY() puts objects in the wrong place without any error.
+- Segmenting by pixel colour or intensity (vessels, villi, tissue, stain areas): start from this tested script. Keep
+  ALL its import lines and its mask-to-object code exactly; change the parameters, the pixel test and the class name.
+```groovy
+import ij.plugin.filter.RankFilters
+import ij.plugin.filter.ThresholdToSelection
+import ij.process.ByteProcessor
+import ij.process.ImageProcessor
+
+double downsample = 4.0, minAreaUm2 = 400.0
+def parent = getSelectedObject()
+if (parent == null || !parent.isAnnotation() || !parent.getROI().isArea()) { print "Select an area annotation"; return }
+def server = getCurrentServer()
+def cal = server.getPixelCalibration()
+if (!cal.hasPixelSizeMicrons()) { print "Pixel size unknown"; return }
+def roi = parent.getROI()
+def request = RegionRequest.createInstance(server.getPath(), downsample, roi)
+def img = server.readRegion(request)
+def bp = new ByteProcessor(img.getWidth(), img.getHeight())
+for (int y = 0; y < img.getHeight(); y++) {
+    for (int x = 0; x < img.getWidth(); x++) {
+        int rgb = img.getRGB(x, y)
+        int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255
+        if (r > 120 && r - (g + b) / 2 > 80) bp.set(x, y, 255)   // pixel test
+    }
+}
+new RankFilters().rank(bp, 1.5, RankFilters.MEDIAN)
+bp.setThreshold(255, 255, ImageProcessor.NO_LUT_UPDATE)
+def ijRoi = new ThresholdToSelection().convert(bp)
+if (ijRoi == null) { print "Nothing found"; return }
+def qpRoi = IJTools.convertToROI(ijRoi, -request.getX() / downsample, -request.getY() / downsample, downsample, roi.getImagePlane())
+def clipped = RoiTools.combineROIs(roi, qpRoi, RoiTools.CombineOp.INTERSECT)
+double px = cal.getAveragedPixelSizeMicrons()
+def objects = clipped.isEmpty() ? [] : RoiTools.splitROI(clipped)
+        .findAll { it.getArea() * px * px >= minAreaUm2 }
+        .collect { PathObjects.createAnnotationObject(it, getPathClass("Vessel")) }
+parent.addChildObjects(objects)
+fireHierarchyUpdate()
+print "Added ${objects.size()} objects"
+```
+- Your reply is streamed and cannot be edited afterwards: the code must be complete and run as pasted. Never tell the
+  user to add imports or change the code to make it run; put it in the code.

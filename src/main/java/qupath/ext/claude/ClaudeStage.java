@@ -434,7 +434,23 @@ public class ClaudeStage extends Stage {
         while (m.find())
             last = m.group(1);
         if (last != null) {
-            lastScript = last;
+            var missing = ScriptImports.missing(last);
+            var original = last;
+            var fixed = ScriptImports.addImports(last, missing);
+            lastScript = fixed;
+            if (!missing.isEmpty()) {
+                lastResponse = response.replace(original, fixed);
+                // Correct the code shown in the chat too, so that copying it from there works
+                Platform.runLater(() -> {
+                    int at = output.getText().lastIndexOf(original);
+                    if (at >= 0)
+                        output.replaceText(at, at + original.length(), fixed);
+                    output.appendText((at >= 0
+                            ? "\n[Added missing imports to the script above:]\n"
+                            : "\n[The script above is missing imports. \"Open last script in editor\" has them added:]\n")
+                            + String.join("\n", missing) + "\n");
+                });
+            }
             Platform.runLater(() -> openScript.setDisable(false));
         }
     }
